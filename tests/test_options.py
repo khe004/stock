@@ -9,7 +9,7 @@ import pytest
 import quant.data.fetcher as fetcher
 from quant.analysis.option_forward import (annotate_quotes, forward_summary,
                                            historical_put_outcome, leaps_grid, leaps_metrics,
-                                           monthly_first, pick_csp, settle_csp, stress_event_trades,
+                                           monthly_first, pick_csp, settle_csp, should_consider_closing, stress_event_trades,
                                            track_leaps, vix_stress_events)
 from quant.analysis.putwrite import (beta_matched_blend, bs_put, bs_put_delta, cycle_summary,
                                      regression_beta, simulate_putwrite, strike_for_delta)
@@ -251,6 +251,14 @@ def test_stress_event_trades_sells_on_trigger_day():
     t = stress_event_trades(leaps, [{"date": "2026-11-05", "reason": "x"}], closes)
     assert len(t) == 1 and t.iloc[0]["卖出日"] == "2026-11-05"
     assert t.iloc[0]["最新倍数"] == pytest.approx(10 / 5) and t.iloc[0]["卖方盈亏"] == pytest.approx(-1.0)
+    days0 = (pd.Timestamp("2028-01-21") - pd.Timestamp("2026-11-05")).days
+    assert t.iloc[0]["卖出时年化"] == pytest.approx(5 / 70 * 365 / days0)
+
+
+def test_should_consider_closing():
+    assert should_consider_closing(0.042, 0.098), "不到卖出时一半"
+    assert not should_consider_closing(0.018, 0.030), "QQQ 年化低于短债利率本身不算"
+    assert not should_consider_closing(0.089, 0.060), "亏损单剩余年化只会更高"
 
 
 def test_historical_put_outcome():

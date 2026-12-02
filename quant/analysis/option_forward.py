@@ -309,8 +309,24 @@ def stress_event_trades(leaps: pd.DataFrame, events: list[dict], closes: dict[st
                          "标的": sym, "到期": exp, "行权价": t["strike0"].iloc[0], "卖出价": t["mid"].iloc[0],
                          "最高倍数": t["multiple"].max(), "最高日": t["multiple"].idxmax(),
                          "最新倍数": t["multiple"].iloc[-1], "卖方盈亏": 1 - t["multiple"].iloc[-1],
-                         "股价变化": t["spot_chg"].iloc[-1], "最新日": t.index[-1]})
+                         "股价变化": t["spot_chg"].iloc[-1], "最新日": t.index[-1],
+                         # 年化 = 权利金 / 行权价 × 365 / 剩余天数：剩下的钱还值不值得继续扛到期
+                         "卖出时年化": _ann(t["mid"].iloc[0], t["strike0"].iloc[0], t.index[0], exp),
+                         "剩余年化": _ann(t["mid"].iloc[-1], t["strike0"].iloc[0], t.index[-1], exp)})
     return pd.DataFrame(rows)
+
+
+def _ann(premium: float, strike: float, day: str, expiration: str) -> float:
+    days = (pd.Timestamp(expiration) - pd.Timestamp(day)).days
+    return premium / strike * DAYS_PER_YEAR / days if days > 0 and strike > 0 else float("nan")
+
+
+def should_consider_closing(remaining_ann: float, entry_ann: float) -> bool:
+    """剩余年化不到卖出时的一半 → 大部分权利金已到手，剩下的钱不多、尾部风险却没少。
+
+    不拿现金利率比：用户以 margin 额度担保（不计息、SGOV 照拿利息），现金利率不是机会成本；
+    而且 QQQ 30% 缓冲的远期 put 卖出当天年化就低于短债利率，那样比会永远提示。"""
+    return bool(remaining_ann < entry_ann / 2)
 
 
 MIN_INDEPENDENT_WINDOWS = 3   # 历史长度不足 3 个期限时，历史频率没有参考意义

@@ -4027,8 +4027,8 @@ def _render_option_snapshots():
 
 def _render_leaps_puts():
     from quant.analysis.option_forward import (annotate_quotes, historical_put_outcome,
-                                               leaps_grid, leaps_metrics, stress_event_trades,
-                                               track_leaps, vix_stress_events)
+                                               leaps_grid, leaps_metrics, should_consider_closing,
+                                               stress_event_trades, track_leaps, vix_stress_events)
 
     opt = cfg.options_leaps
     st.caption(
@@ -4129,9 +4129,19 @@ def _render_leaps_puts():
             st.markdown(f"**{ev['rule']}** {ev['date']}：{ev['reason']} · {len(t)} 张里 {int((t['卖方盈亏'] > 0).sum())} 张"
                         f"目前赚钱，卖方盈亏中位 {t['卖方盈亏'].median():+.0%}（以权利金计），"
                         f"期间最高浮亏中位 {t['最高倍数'].median() - 1:.1f} 倍权利金")
+        irx = store.load_prices(conn, "^IRX")["close"]
+        cash_rate = float(irx.iloc[-1]) / 100 if not irx.empty else 0.04
+        trades["可考虑平仓"] = ["✅" if should_consider_closing(r, e) else ""
+                             for r, e in zip(trades["剩余年化"], trades["卖出时年化"])]
         st.dataframe(trades.drop(columns=["触发原因"]).style.format({
             "行权价": "{:.2f}", "卖出价": "{:.2f}", "最高倍数": "{:.1f}×", "最新倍数": "{:.1f}×",
-            "卖方盈亏": "{:+.0%}", "股价变化": "{:+.0%}"}), width="stretch", hide_index=True)
+            "卖方盈亏": "{:+.0%}", "股价变化": "{:+.0%}", "卖出时年化": "{:.1%}", "剩余年化": "{:.1%}"}),
+            width="stretch", hide_index=True)
+        st.caption(f"剩余年化 = 现在买回要花的钱 / 行权价，按剩余天数年化，即「继续拿到期还能赚的」。"
+                   "「可考虑平仓」：剩余年化不到卖出时的一半——大部分权利金已到手，剩下的钱不多、尾部风险却一点没少，"
+                   "平掉释放担保额度、等下次触发再卖。只是提示，不是信号。"
+                   f"参照：3 个月国债 {cash_rate:.1%}（≈SGOV）；QQQ 30% 缓冲的远期 put 卖出当天年化就低于它，"
+                   "用现金担保时卖它不如持有 SGOV，用 margin 额度担保时才是 SGOV 之外的额外收入。")
         st.caption(
             "这是攒样本的分批时点，**不是择时信号**：2007 年以来四条规则触发后 QQQ 的平均表现都和「任意一天」接近，"
             "没有一条能可靠抓底；2026-11 那轮 B/D（11-09/10）之后又跌了 10%，C（11-20）碰巧是底。"
