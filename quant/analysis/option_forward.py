@@ -195,6 +195,50 @@ def leaps_grid(leaps: pd.DataFrame, expiration: str,
     return pd.DataFrame(rows)
 
 
+def track_leaps(leaps: pd.DataFrame, expiration: str, closes: dict[str, pd.Series],
+                buffer: float = 0.3) -> pd.DataFrame:
+    """假设首个快照日按 ``buffer`` 卖出一张，逐日跟踪这张合约的价格（卖方的浮亏有多大）。
+
+    - 股价跌破行权价后合约变实值也照样跟踪（采集区间上限因此放到现价的 1.6 倍）。
+    - 拆股/合股后行权价按比例换算：快照存的 spot 是当时的原始价，``closes`` 是库里复权后的收盘，
+      两者之比就是当日之后发生的拆股倍数；价格统一折回首日口径，倍数才可比。
+    - ``multiple`` = 当日中间价 / 首日中间价：put 涨到卖出价几倍，浮亏就是权利金的（倍数−1）倍。
+    """
+    q = leaps[(leaps["expiration"] == expiration) & leaps["mid"].notna()]
+    if q.empty:
+        return pd.DataFrame()
+    first_day = q["snapshot_date"].min()
+    picks = leaps_grid(q[q["snapshot_date"] == first_day], expiration, buffers=(buffer,))
+    rows = []
+    for _, p in picks.iterrows():
+        sym, close = p["symbol"], closes.get(p["symbol"])
+        if close is None or close.empty:
+            continue
+        close = close.copy()
+        close.index = pd.DatetimeIndex(close.index).strftime("%Y-%m-%d")
+
+        def factor(day: str, spot: float) -> float:
+            c = close.get(day)
+            if c is None or pd.isna(c) or c <= 0:
+                return float("nan")
+            r = spot / c
+            return 1.0 if abs(r - 1) < 0.05 else r
+
+        f0 = factor(first_day, p["spot"])
+        for day, g in q[q["symbol"] == sym].groupby("snapshot_date"):
+            f = factor(day, g["spot"].iloc[0])
+            k = p["strike"] * f / f0
+            near = g.loc[(g["strike"] - k).abs().idxmin()]
+            if abs(near["strike"] / k - 1) > 0.01:
+                continue
+            scale = f0 / f
+            rows.append({"snapshot_date": day, "symbol": sym, "strike0": p["strike"],
+                         "spot": near["spot"] * scale, "mid": near["mid"] * scale,
+                         "spot_chg": near["spot"] * scale / p["spot"] - 1,
+                         "multiple": near["mid"] * scale / p["mid"]})
+    return pd.DataFrame(rows)
+
+
 MIN_INDEPENDENT_WINDOWS = 3   # 历史长度不足 3 个期限时，历史频率没有参考意义
 
 

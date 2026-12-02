@@ -9,7 +9,7 @@ import pytest
 import quant.data.fetcher as fetcher
 from quant.analysis.option_forward import (annotate_quotes, forward_summary,
                                            historical_put_outcome, leaps_grid, leaps_metrics,
-                                           monthly_first, pick_csp, settle_csp)
+                                           monthly_first, pick_csp, settle_csp, track_leaps)
 from quant.analysis.putwrite import (beta_matched_blend, bs_put, bs_put_delta, cycle_summary,
                                      regression_beta, simulate_putwrite, strike_for_delta)
 from quant.data import store
@@ -185,7 +185,7 @@ def test_leaps_config_symbols_get_price_updates():
     cfg = load_config()
     opt = cfg.options_leaps
     assert opt["symbols"] and opt["min_dte"] >= 365
-    assert opt["moneyness"][1] <= 1.0, "只观测行权价低于现价的 put"
+    assert 1.0 < opt["moneyness"][1] <= 2.0, "要采到现价以上，股价跌破行权价后才能继续跟踪"
     missing = [s for s in opt["symbols"] if s not in cfg.update_symbols]
     assert not missing, f"这些远期期权标的没有日线更新: {missing}"
 
@@ -205,6 +205,26 @@ def test_leaps_metrics_and_grid():
     assert r["spread"] == pytest.approx(1 / 8.5)
     g = leaps_grid(m, "2028-01-21", buffers=(0.2, 0.3, 0.4))
     assert list(g["strike"]) == [80.0, 70.0], "买价为 0 的 60 不入选"
+
+
+def test_track_leaps_follows_itm_and_split():
+    # 首日 100 元卖 30% 缓冲的 70 行权价；第二天跌到 60（实值）；第三天 1 拆 2，行权价变 35
+    def day(d, spot, rows):
+        return [{"snapshot_date": d, "symbol": "AAA", "expiration": "2028-01-21", "option_type": "put",
+                 "strike": k, "bid": b, "ask": b + 0.2, "iv": 0.5, "spot": spot, "next_earnings": None}
+                for k, b in rows]
+    q = pd.DataFrame(day("2026-10-15", 100.0, [(80, 9.9), (70, 4.9)])
+                     + day("2026-10-16", 60.0, [(80, 24.9), (70, 15.9)])
+                     + day("2026-10-19", 32.0, [(40, 10.9), (35, 6.9)]))
+    leaps = leaps_metrics(annotate_quotes(q), 365)
+    # 库里的收盘是拆股后复权口径：拆股前的日子被除以 2
+    closes = {"AAA": pd.Series([50.0, 30.0, 32.0],
+                               index=pd.to_datetime(["2026-10-15", "2026-10-16", "2026-10-19"]))}
+    t = track_leaps(leaps, "2028-01-21", closes).set_index("snapshot_date")
+    assert list(t["strike0"].unique()) == [70]
+    assert t.at["2026-10-16", "multiple"] == pytest.approx(16 / 5)
+    assert t.at["2026-10-19", "multiple"] == pytest.approx(7 * 2 / 5), "拆股后价格折回首日口径"
+    assert t.at["2026-10-19", "spot_chg"] == pytest.approx(64 / 100 - 1)
 
 
 def test_historical_put_outcome():

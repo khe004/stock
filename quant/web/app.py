@@ -4027,7 +4027,7 @@ def _render_option_snapshots():
 
 def _render_leaps_puts():
     from quant.analysis.option_forward import (annotate_quotes, historical_put_outcome,
-                                               leaps_grid, leaps_metrics)
+                                               leaps_grid, leaps_metrics, track_leaps)
 
     opt = cfg.options_leaps
     st.caption(
@@ -4085,20 +4085,35 @@ def _render_leaps_puts():
         "(4) 一张合约要担保 行权价×100 美元、锁一年多。")
 
     days = leaps["snapshot_date"].nunique()
-    if days >= 2:
-        st.markdown("**同一张合约的价格变化**（30% 缓冲附近，按首个快照日选定的行权价跟踪）")
-        first = leaps[leaps["snapshot_date"] == leaps["snapshot_date"].min()]
-        g0 = leaps_grid(first, exp, buffers=(0.3,))
-        track = leaps.merge(g0[["symbol", "strike"]], on=["symbol", "strike"])
-        track = track[track["expiration"] == exp]
-        if not track.empty:
-            st.line_chart(track.pivot_table(index="snapshot_date", columns="symbol", values="bid"))
+    track = track_leaps(leaps, exp, {s: store.load_prices(conn, s)["close"]
+                                     for s in leaps["symbol"].unique()}) if days >= 2 else pd.DataFrame()
+    if not track.empty:
+        first_day = track["snapshot_date"].min()
+        st.markdown(f"**如果 {first_day} 卖出一张（30% 缓冲附近）：put 现在是卖出价的几倍**")
+        st.line_chart(track.pivot_table(index="snapshot_date", columns="symbol", values="multiple"))
+        summary = []
+        for sym, g in track.groupby("symbol"):
+            g = g.set_index("snapshot_date")
+            peak = g["multiple"].idxmax()
+            summary.append({"标的": sym, "行权价": g["strike0"].iloc[0], "卖出价": g["mid"].iloc[0],
+                            "最高倍数": g["multiple"].max(), "最高日": peak,
+                            "当日股价": g.at[peak, "spot_chg"], "最新倍数": g["multiple"].iloc[-1],
+                            "最新日": g.index[-1], "有报价天数": len(g)})
+        st.dataframe(pd.DataFrame(summary).style.format({
+            "行权价": "{:.2f}", "卖出价": "{:.2f}", "最高倍数": "{:.1f}×", "当日股价": "{:+.0%}",
+            "最新倍数": "{:.1f}×"}), width="stretch", hide_index=True)
+        st.caption(
+            "倍数 = 当日中间价 / 首日中间价：涨到 3× 意味着平仓要花 3 倍权利金，账面浮亏是权利金的 2 倍。"
+            "「当日股价」是相对首日的涨跌。拆股后行权价与价格已按比例折回首日口径。"
+            "2026-12-01 之前只采集行权价低于现价的合约，股价跌破行权价的日子没有报价（NVDA/INTC/SNDK 断档），"
+            "此后采集到现价的 1.6 倍，跌破后照样跟踪。")
     else:
-        st.caption(f"已采集 {days} 天；攒够几天后这里会画出同一张合约的买价变化。")
+        st.caption(f"已采集 {days} 天；攒够几天后这里会画出同一张合约的价格变化。")
 
     with st.expander("完整报价（单个标的、全部远期到期日）"):
         sym = st.selectbox("标的", sorted(cur["symbol"].unique()), key="leaps_sym")
-        full = cur[cur["symbol"] == sym].sort_values(["expiration", "strike"], ascending=[True, False])
+        full = cur[(cur["symbol"] == sym) & (cur["strike"] <= cur["spot"])]
+        full = full.sort_values(["expiration", "strike"], ascending=[True, False])
         st.dataframe(full[["expiration", "dte", "strike", "buffer", "bid", "ask", "spread", "iv",
                            "delta", "prem_yield", "ann_yield", "be_buffer", "open_interest"]]
                      .rename(columns={"expiration": "到期", "dte": "天数", "strike": "行权价",
