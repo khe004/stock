@@ -102,7 +102,7 @@ class Config:
     def options_leaps(self) -> dict:
         """远期 put 观测配置（>1 年到期），字段同 options_research。采集到现价 1.6 倍的行权价，
         股价跌破行权价后仍能跟踪已卖出的合约；观测表只展示低于现价的。"""
-        return self._option_window("options_leaps", 365, 1200, (0.30, 1.60))
+        return self._option_window("options_leaps", 365, 1200, (0.15, 1.60))
 
     @property
     def drawdown_alerts(self) -> dict[str, list[float]]:

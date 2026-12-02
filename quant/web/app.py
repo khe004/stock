@@ -4050,8 +4050,8 @@ def _render_leaps_puts():
     c1, c2 = st.columns([1, 2])
     exp = c1.selectbox("到期日", exps, index=exps.index(default),
                        format_func=lambda e: f"{e}（{cover[e]} 个标的）", key="leaps_exp")
-    c2.markdown(f"**快照 {latest}** · 每个标的在下跌缓冲 20% / 30% / 40% / 50% 附近各取一张")
-    grid = leaps_grid(cur, exp)
+    c2.markdown(f"**快照 {latest}** · 每个标的在下跌缓冲 20% / 30% / 40% / 50% / 60% / 70% / 80% 附近各取一张")
+    grid = leaps_grid(cur, exp, buffers=(0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8))
     if grid.empty:
         st.info("该到期日没有买价 > 0 的合约")
         return
