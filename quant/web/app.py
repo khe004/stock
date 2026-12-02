@@ -4027,7 +4027,8 @@ def _render_option_snapshots():
 
 def _render_leaps_puts():
     from quant.analysis.option_forward import (annotate_quotes, historical_put_outcome,
-                                               leaps_grid, leaps_metrics, track_leaps)
+                                               leaps_grid, leaps_metrics, stress_event_trades,
+                                               track_leaps, vix_stress_events)
 
     opt = cfg.options_leaps
     st.caption(
@@ -4109,6 +4110,31 @@ def _render_leaps_puts():
             "此后采集到现价的 1.6 倍，跌破后照样跟踪。")
     else:
         st.caption(f"已采集 {days} 天；攒够几天后这里会画出同一张合约的价格变化。")
+
+    st.markdown("**🚨 恐慌日假想卖出**（VIX 期限结构倒挂或 VIX ≥ 30 的第一天，各标的卖一张约 30% 缓冲、"
+                "约 15 个月到期的 put，跟踪至今）")
+    events = vix_stress_events(store.load_prices(conn, "^VIX")["close"],
+                               store.load_prices(conn, "^VIX3M")["close"])
+    events = [e for e in events if e["date"] >= leaps["snapshot_date"].min()]
+    trades = stress_event_trades(leaps, events, {s: store.load_prices(conn, s)["close"]
+                                                 for s in leaps["symbol"].unique()})
+    if trades.empty:
+        st.caption("观测开始以来还没有触发过。")
+    else:
+        for ev in events:
+            t = trades[trades["触发日"] == ev["date"]]
+            if t.empty:
+                continue
+            st.markdown(f"{ev['date']}：{ev['reason']} · {len(t)} 张里 {int((t['卖方盈亏'] > 0).sum())} 张"
+                        f"目前赚钱，卖方盈亏中位 {t['卖方盈亏'].median():+.0%}（以权利金计），"
+                        f"期间最高浮亏中位 {t['最高倍数'].median() - 1:.1f} 倍权利金")
+        st.dataframe(trades.drop(columns=["触发原因"]).style.format({
+            "行权价": "{:.2f}", "卖出价": "{:.2f}", "最高倍数": "{:.1f}×", "最新倍数": "{:.1f}×",
+            "卖方盈亏": "{:+.0%}", "股价变化": "{:+.0%}"}), width="stretch", hide_index=True)
+        st.caption(
+            "这是攒样本的固定规则，**不是信号**：触发日不是恐慌顶点（2026-11-05 倒挂后又跌了两周）。"
+            "卖方盈亏 = 1 − 最新倍数，以收到的权利金为单位（+40% = 赚到四成权利金；−100% = 亏掉一整份权利金）；"
+            "按中间价算，实际卖出拿买价、买回付卖价，价差另算。同一轮恐慌里的两次触发高度重叠，不是独立样本。")
 
     with st.expander("完整报价（单个标的、全部远期到期日）"):
         sym = st.selectbox("标的", sorted(cur["symbol"].unique()), key="leaps_sym")

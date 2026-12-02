@@ -196,8 +196,8 @@ def leaps_grid(leaps: pd.DataFrame, expiration: str,
 
 
 def track_leaps(leaps: pd.DataFrame, expiration: str, closes: dict[str, pd.Series],
-                buffer: float = 0.3) -> pd.DataFrame:
-    """假设首个快照日按 ``buffer`` 卖出一张，逐日跟踪这张合约的价格（卖方的浮亏有多大）。
+                buffer: float = 0.3, entry_date: str | None = None) -> pd.DataFrame:
+    """假设首个快照日（或 ``entry_date`` 起的首个快照日）按 ``buffer`` 卖出一张，逐日跟踪这张合约的价格。
 
     - 股价跌破行权价后合约变实值也照样跟踪（采集区间上限因此放到现价的 1.6 倍）。
     - 拆股/合股后行权价按比例换算：快照存的 spot 是当时的原始价，``closes`` 是库里复权后的收盘，
@@ -205,6 +205,8 @@ def track_leaps(leaps: pd.DataFrame, expiration: str, closes: dict[str, pd.Serie
     - ``multiple`` = 当日中间价 / 首日中间价：put 涨到卖出价几倍，浮亏就是权利金的（倍数−1）倍。
     """
     q = leaps[(leaps["expiration"] == expiration) & leaps["mid"].notna()]
+    if entry_date is not None:
+        q = q[q["snapshot_date"] >= entry_date]
     if q.empty:
         return pd.DataFrame()
     first_day = q["snapshot_date"].min()
@@ -236,6 +238,51 @@ def track_leaps(leaps: pd.DataFrame, expiration: str, closes: dict[str, pd.Serie
                          "spot": near["spot"] * scale, "mid": near["mid"] * scale,
                          "spot_chg": near["spot"] * scale / p["spot"] - 1,
                          "multiple": near["mid"] * scale / p["mid"]})
+    return pd.DataFrame(rows)
+
+
+def vix_stress_events(vix: pd.Series, vix3m: pd.Series, panic_level: float = 30.0) -> list[dict]:
+    """恐慌触发日：VIX ≥ VIX3M（期限结构倒挂）或 VIX ≥ panic_level。
+
+    连续满足只算一次（取第一天）；条件解除后再次满足算新的一次——2026-11 那轮就是
+    11-05 倒挂、11-09 解除、11-17 再倒挂，记两次。"""
+    df = pd.DataFrame({"vix": vix, "v3": vix3m}).dropna()
+    hit = (df["vix"] >= df["v3"]) | (df["vix"] >= panic_level)
+    start = hit & ~hit.shift(1, fill_value=False)
+    out = []
+    for ts in df.index[start]:
+        v, v3 = df.at[ts, "vix"], df.at[ts, "v3"]
+        why = [f"VIX {v:.1f} ≥ VIX3M {v3:.1f}（倒挂）"] if v >= v3 else []
+        if v >= panic_level:
+            why.append(f"VIX {v:.1f} ≥ {panic_level:g}")
+        out.append({"date": pd.Timestamp(ts).strftime("%Y-%m-%d"), "reason": "，".join(why)})
+    return out
+
+
+def stress_event_trades(leaps: pd.DataFrame, events: list[dict], closes: dict[str, pd.Series],
+                        buffer: float = 0.3, target_days: int = 450) -> pd.DataFrame:
+    """每个恐慌触发日假想卖出一张远期 put（各标的约 ``buffer`` 缓冲、到期最接近 ``target_days`` 天），
+    跟踪到最新快照：卖方盈亏 = 1 − 倍数（以权利金为单位），最高倍数 = 期间最大浮亏。
+
+    这是攒样本用的固定规则，不是信号：触发日不是恐慌顶点（2026-11-05 倒挂后又跌了两周）。"""
+    rows = []
+    for ev in events:
+        day = leaps.loc[leaps["snapshot_date"] >= ev["date"], "snapshot_date"]
+        if day.empty:
+            continue
+        d0 = day.min()
+        cur = leaps[(leaps["snapshot_date"] == d0) & leaps["mid"].notna()]
+        for sym, g in cur.groupby("symbol"):
+            exp = g.loc[(g["dte"] - target_days).abs().idxmin(), "expiration"]
+            t = track_leaps(leaps[leaps["symbol"] == sym], exp, closes, buffer, entry_date=d0)
+            if t.empty:
+                continue
+            t = t.set_index("snapshot_date")
+            rows.append({"触发日": ev["date"], "触发原因": ev["reason"], "卖出日": t.index[0],
+                         "标的": sym, "到期": exp, "行权价": t["strike0"].iloc[0], "卖出价": t["mid"].iloc[0],
+                         "最高倍数": t["multiple"].max(), "最高日": t["multiple"].idxmax(),
+                         "最新倍数": t["multiple"].iloc[-1], "卖方盈亏": 1 - t["multiple"].iloc[-1],
+                         "股价变化": t["spot_chg"].iloc[-1], "最新日": t.index[-1]})
     return pd.DataFrame(rows)
 
 

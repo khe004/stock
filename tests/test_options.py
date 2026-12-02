@@ -9,7 +9,8 @@ import pytest
 import quant.data.fetcher as fetcher
 from quant.analysis.option_forward import (annotate_quotes, forward_summary,
                                            historical_put_outcome, leaps_grid, leaps_metrics,
-                                           monthly_first, pick_csp, settle_csp, track_leaps)
+                                           monthly_first, pick_csp, settle_csp, stress_event_trades,
+                                           track_leaps, vix_stress_events)
 from quant.analysis.putwrite import (beta_matched_blend, bs_put, bs_put_delta, cycle_summary,
                                      regression_beta, simulate_putwrite, strike_for_delta)
 from quant.data import store
@@ -225,6 +226,28 @@ def test_track_leaps_follows_itm_and_split():
     assert t.at["2026-10-16", "multiple"] == pytest.approx(16 / 5)
     assert t.at["2026-10-19", "multiple"] == pytest.approx(7 * 2 / 5), "拆股后价格折回首日口径"
     assert t.at["2026-10-19", "spot_chg"] == pytest.approx(64 / 100 - 1)
+
+
+def test_vix_stress_events_dedup_and_reasons():
+    idx = pd.to_datetime(["2026-11-04", "2026-11-05", "2026-11-06", "2026-11-09", "2026-11-17", "2026-11-20"])
+    vix = pd.Series([17, 28, 29, 20, 25.5, 31], index=idx, dtype=float)
+    v3 = pd.Series([19, 25, 26, 21, 25, 32], index=idx, dtype=float)
+    ev = vix_stress_events(vix, v3)
+    assert [e["date"] for e in ev] == ["2026-11-05", "2026-11-17"], "连续满足只算一次，解除后再满足算新一次"
+    assert "倒挂" in ev[0]["reason"]
+
+
+def test_stress_event_trades_sells_on_trigger_day():
+    q = pd.DataFrame([{"snapshot_date": d, "symbol": "AAA", "expiration": "2028-01-21", "option_type": "put",
+                       "strike": 70.0, "bid": b, "ask": b + 0.2, "iv": 0.5, "spot": s, "next_earnings": None}
+                      for d, s, b in [("2026-11-04", 100.0, 3.9), ("2026-11-05", 100.0, 4.9),
+                                      ("2026-11-06", 90.0, 9.9)]])
+    leaps = leaps_metrics(annotate_quotes(q), 365)
+    closes = {"AAA": pd.Series([100.0, 100.0, 90.0],
+                               index=pd.to_datetime(["2026-11-04", "2026-11-05", "2026-11-06"]))}
+    t = stress_event_trades(leaps, [{"date": "2026-11-05", "reason": "x"}], closes)
+    assert len(t) == 1 and t.iloc[0]["卖出日"] == "2026-11-05"
+    assert t.iloc[0]["最新倍数"] == pytest.approx(10 / 5) and t.iloc[0]["卖方盈亏"] == pytest.approx(-1.0)
 
 
 def test_historical_put_outcome():
