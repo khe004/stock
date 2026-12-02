@@ -241,22 +241,48 @@ def track_leaps(leaps: pd.DataFrame, expiration: str, closes: dict[str, pd.Serie
     return pd.DataFrame(rows)
 
 
-def vix_stress_events(vix: pd.Series, vix3m: pd.Series, panic_level: float = 30.0) -> list[dict]:
-    """恐慌触发日：VIX ≥ VIX3M（期限结构倒挂）或 VIX ≥ panic_level。
+STRESS_RULES = {
+    "A": "倒挂开始",
+    "B": "倒挂解除",
+    "C": "VIX≥30",
+    "D": "见顶回落",
+}
 
-    连续满足只算一次（取第一天）；条件解除后再次满足算新的一次——2026-11 那轮就是
-    11-05 倒挂、11-09 解除、11-17 再倒挂，记两次。"""
+
+def vix_stress_events(vix: pd.Series, vix3m: pd.Series, panic_level: float = 30.0) -> list[dict]:
+    """四条当天收盘即可判断的恐慌规则，各自独立去重（连续满足只算第一天，解除后再满足算新的一次）：
+
+    - A 倒挂开始：VIX ≥ VIX3M
+    - B 倒挂解除：过去 20 个交易日内倒挂过，VIX/VIX3M 回到 0.95 以下
+    - C VIX 首次 ≥ panic_level
+    - D 见顶回落：10 日内 VIX 最高到过 25 以上，当天已比该高点低 20%
+
+    2007 年以来回测（QQQ 前瞻，见 CLAUDE.md 卖 put 研究 (c)）：四条的平均结果都与「任意一天」接近，
+    没有一条能可靠抓底；2026-11 那轮 B/D（11-09/10）反而最早、之后又跌 10%，C（11-20）碰巧是底。
+    所以它们是**分批的时点**，不是择时信号。"""
     df = pd.DataFrame({"vix": vix, "v3": vix3m}).dropna()
-    hit = (df["vix"] >= df["v3"]) | (df["vix"] >= panic_level)
-    start = hit & ~hit.shift(1, fill_value=False)
+    ratio = df["vix"] / df["v3"]
+    inv = ratio >= 1
+    vmax10 = df["vix"].rolling(10, min_periods=1).max()
+    conds = {
+        "A": inv,
+        "B": inv.rolling(20, min_periods=1).max().astype(bool) & (ratio < 0.95),
+        "C": df["vix"] >= panic_level,
+        "D": (vmax10 >= 25) & (df["vix"] <= 0.8 * vmax10),
+    }
     out = []
-    for ts in df.index[start]:
-        v, v3 = df.at[ts, "vix"], df.at[ts, "v3"]
-        why = [f"VIX {v:.1f} ≥ VIX3M {v3:.1f}（倒挂）"] if v >= v3 else []
-        if v >= panic_level:
-            why.append(f"VIX {v:.1f} ≥ {panic_level:g}")
-        out.append({"date": pd.Timestamp(ts).strftime("%Y-%m-%d"), "reason": "，".join(why)})
-    return out
+    for rule, hit in conds.items():
+        start = hit & ~hit.shift(1, fill_value=False)
+        for ts in df.index[start]:
+            v, v3, r, m = df.at[ts, "vix"], df.at[ts, "v3"], ratio[ts], vmax10[ts]
+            reason = {
+                "A": f"倒挂开始：VIX {v:.1f} ≥ VIX3M {v3:.1f}",
+                "B": f"倒挂解除：VIX/VIX3M 回到 {r:.2f}（20 天内倒挂过）",
+                "C": f"VIX 首次 ≥ {panic_level:g}（{v:.1f}）",
+                "D": f"VIX 见顶回落：10 天内最高 {m:.1f}，现 {v:.1f}（回落 {1 - v / m:.0%}）",
+            }[rule]
+            out.append({"rule": rule, "date": pd.Timestamp(ts).strftime("%Y-%m-%d"), "reason": reason})
+    return sorted(out, key=lambda e: (e["date"], e["rule"]))
 
 
 def stress_event_trades(leaps: pd.DataFrame, events: list[dict], closes: dict[str, pd.Series],
@@ -264,7 +290,8 @@ def stress_event_trades(leaps: pd.DataFrame, events: list[dict], closes: dict[st
     """每个恐慌触发日假想卖出一张远期 put（各标的约 ``buffer`` 缓冲、到期最接近 ``target_days`` 天），
     跟踪到最新快照：卖方盈亏 = 1 − 倍数（以权利金为单位），最高倍数 = 期间最大浮亏。
 
-    这是攒样本用的固定规则，不是信号：触发日不是恐慌顶点（2026-11-05 倒挂后又跌了两周）。"""
+    这是攒样本用的固定规则，不是信号：触发日不是恐慌顶点（2026-11-05 倒挂后又跌了两周）。
+    同一天多条规则同时触发时，交易相同、各记一次。"""
     rows = []
     for ev in events:
         day = leaps.loc[leaps["snapshot_date"] >= ev["date"], "snapshot_date"]
@@ -278,7 +305,7 @@ def stress_event_trades(leaps: pd.DataFrame, events: list[dict], closes: dict[st
             if t.empty:
                 continue
             t = t.set_index("snapshot_date")
-            rows.append({"触发日": ev["date"], "触发原因": ev["reason"], "卖出日": t.index[0],
+            rows.append({"规则": ev.get("rule", ""), "触发日": ev["date"], "触发原因": ev["reason"], "卖出日": t.index[0],
                          "标的": sym, "到期": exp, "行权价": t["strike0"].iloc[0], "卖出价": t["mid"].iloc[0],
                          "最高倍数": t["multiple"].max(), "最高日": t["multiple"].idxmax(),
                          "最新倍数": t["multiple"].iloc[-1], "卖方盈亏": 1 - t["multiple"].iloc[-1],

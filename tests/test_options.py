@@ -228,13 +228,16 @@ def test_track_leaps_follows_itm_and_split():
     assert t.at["2026-10-19", "spot_chg"] == pytest.approx(64 / 100 - 1)
 
 
-def test_vix_stress_events_dedup_and_reasons():
-    idx = pd.to_datetime(["2026-11-04", "2026-11-05", "2026-11-06", "2026-11-09", "2026-11-17", "2026-11-20"])
-    vix = pd.Series([17, 28, 29, 20, 25.5, 31], index=idx, dtype=float)
-    v3 = pd.Series([19, 25, 26, 21, 25, 32], index=idx, dtype=float)
-    ev = vix_stress_events(vix, v3)
-    assert [e["date"] for e in ev] == ["2026-11-05", "2026-11-17"], "连续满足只算一次，解除后再满足算新一次"
-    assert "倒挂" in ev[0]["reason"]
+def test_vix_stress_events_four_rules_on_2026_11_path():
+    days = ["11-04", "11-05", "11-06", "11-09", "11-10", "11-11", "11-16", "11-17", "11-19", "11-20", "11-23"]
+    idx = pd.to_datetime([f"2026-{d}" for d in days])
+    vix = pd.Series([16.6, 28.2, 25.6, 19.9, 19.5, 17.5, 22.9, 25.5, 28.4, 35.9, 26.6], index=idx)
+    v3 = pd.Series([18.9, 25.5, 24.6, 20.7, 20.7, 19.2, 22.9, 25.0, 27.0, 30.9, 25.6], index=idx)
+    got = {(e["rule"], e["date"][5:]) for e in vix_stress_events(vix, v3)}
+    assert ("A", "11-05") in got and ("A", "11-16") in got, "倒挂解除后再倒挂算新一次"
+    assert ("B", "11-10") in got and ("B", "11-09") not in got, "比值 0.96 还不算解除"
+    assert ("C", "11-20") in got and ("D", "11-09") in got
+    assert all(r != "C" or d == "11-20" for r, d in got)
 
 
 def test_stress_event_trades_sells_on_trigger_day():
